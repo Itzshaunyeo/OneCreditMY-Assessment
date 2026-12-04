@@ -1,5 +1,7 @@
 # MLE Take-Home: Company Recommendation System
 
+> **How to run my solution:** see [How to run](DESIGN.md#how-to-run) at the top of [`DESIGN.md`](DESIGN.md).
+
 Welcome to the **Machine Learning Engineer** take-home from the OneCredit Data & AI team. It's a simplified version of
 a system we run in production, where it powers company recommendations and lead generation.
 

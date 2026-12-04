@@ -1,16 +1,3 @@
-"""Reads messages from the `company-events` queue and saves them to Postgres.
-
-Run it with:  uv run python -m recommender.consumer     (stop with Ctrl+C)
-
-NOTE TO SELF - what happens to each message:
-    1. events.py cleans it up (or says it's unusable)
-    2. store.py saves it: company details, a strike-off, or a rejected message
-    3. only after the save is committed do we "ack" the message (tell RabbitMQ we're done with it)
-
-Because of step 3, if the consumer crashes halfway, RabbitMQ simply delivers the message again. That's safe, because
-saving the same message twice changes nothing (see "latest wins" in store.py).
-"""
-
 import asyncio
 import logging
 from collections import Counter
@@ -27,8 +14,9 @@ from recommender.store import Result, create_tables, save_rejected, save_struck_
 log = logging.getLogger("recommender.consumer")
 
 
+# --- Handling one message: parse it, then save it ---
+
 async def handle_message(conn: AsyncConnection, body: bytes, message_id: str | None, embedder: Embedder) -> Result:
-    """Clean one message and save it. This is the whole job of the consumer; the rest of this file is plumbing."""
     try:
         event = parse_event(body)
     except InvalidEvent as error:
@@ -40,28 +28,26 @@ async def handle_message(conn: AsyncConnection, body: bytes, message_id: str | N
     return await save_struck_off(conn, event)
 
 
+# --- Consumer: connects to RabbitMQ and Postgres, processes messages, acks after saving ---
+
 class Consumer:
     def __init__(self, settings: Settings, embedder: Embedder) -> None:
         self.settings = settings
         self.embedder = embedder
         self.db: AsyncConnection | None = None
-        self.counts: Counter[str] = Counter()  # how many messages ended up created / updated / stale / ...
+        self.counts: Counter[str] = Counter()
 
     async def run(self) -> None:
-        # Load the model now rather than on the first message, so a missing model fails straight away.
         log.info("loading embedding model %s", self.embedder.model_name)
         await asyncio.to_thread(self.embedder.embed, ["warm-up"])
 
         self.db = await self.connect_to_postgres()
         await create_tables(self.db)
 
-        # connect_robust: if RabbitMQ restarts, aio-pika reconnects by itself.
         rabbit = await aio_pika.connect_robust(self.settings.rabbitmq_url)
         async with rabbit:
             channel = await rabbit.channel()
             await channel.set_qos(prefetch_count=self.settings.prefetch)
-            # Declare the queue exactly as the registry team does (durable, no extra arguments).
-            # If the settings didn't match, RabbitMQ would refuse the connection.
             queue = await channel.declare_queue(QUEUE, durable=True)
             log.info("waiting for messages on %s", QUEUE)
 
@@ -78,27 +64,23 @@ class Consumer:
         try:
             result = await handle_message(self.db, message.body, message.message_id, self.embedder)
         except OperationalError as error:
-            # Postgres is unreachable. Put the message back on the queue, reconnect, and carry on.
             log.error("database error, putting message %s back on the queue: %s", message.message_id, error)
             await message.nack(requeue=True)
             await self.db.close()
             self.db = await self.connect_to_postgres()
             return
         except Exception as error:
-            # A bug in our code, not bad data. Keep the message in rejected_events so it isn't lost, and move on,
-            # instead of retrying it forever and blocking the queue.
             log.exception("unexpected error on message %s", message.message_id)
             result = await save_rejected(
                 self.db, message.body, message.message_id, InvalidEvent("processing_error", repr(error))
             )
 
-        await message.ack()  # only now is the message removed from the queue
+        await message.ack()
         self.counts[result.outcome] += 1
         if result.embedded:
             self.counts["model_calls"] += 1
 
     async def connect_to_postgres(self) -> AsyncConnection:
-        """Keep trying until Postgres answers, waiting a little longer each time (1s, 2s, 5s, 10s, then 30s)."""
         waits = [1, 2, 5, 10, 30]
         attempt = 0
         while True:
@@ -111,7 +93,6 @@ class Consumer:
                 attempt += 1
 
     async def log_progress(self) -> None:
-        """Every 5 seconds, print the running totals, but only if something new happened."""
         last_total = 0
         while True:
             await asyncio.sleep(5)
@@ -121,9 +102,11 @@ class Consumer:
                 last_total = total
 
 
+# --- Entry point: uv run python -m recommender.consumer ---
+
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    logging.getLogger("aio_pika").setLevel(logging.WARNING)  # these libraries are chatty at INFO
+    logging.getLogger("aio_pika").setLevel(logging.WARNING)
     logging.getLogger("aiormq").setLevel(logging.WARNING)
 
     settings = Settings.from_env()

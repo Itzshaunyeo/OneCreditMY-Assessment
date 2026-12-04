@@ -1,9 +1,3 @@
-"""End-to-end tests: replay the real feed through the consumer into a real Postgres.
-
-NOTE TO SELF: these need Postgres running (`just up`); without it they're skipped. The helpers (throwaway tables, the
-fake CountingEmbedder model) are in conftest.py.
-"""
-
 import hashlib
 import random
 from collections.abc import Sequence
@@ -15,13 +9,15 @@ from recommender.consumer import handle_message
 from recommender.store import Outcome, create_tables
 from tests.conftest import CountingEmbedder, Run
 
+# --- Helpers: replay messages and read back the database ---
+
 FEED_LINES = (PROJECT_ROOT / "data" / "feed.jsonl").read_text(encoding="utf-8").splitlines()
 
 
 async def replay(conn: AsyncConnection, lines: Sequence[str], embedder: CountingEmbedder) -> list[str]:
     outcomes = []
     for line in lines:
-        message_id = hashlib.sha256(line.encode()).hexdigest()  # what the producer sends
+        message_id = hashlib.sha256(line.encode()).hexdigest()
         result = await handle_message(conn, line.encode(), message_id, embedder)
         outcomes.append(result.outcome)
     return outcomes
@@ -42,6 +38,8 @@ async def scalar(conn: AsyncConnection, sql: str) -> object:
     return row[0]
 
 
+# --- Replaying the real feed ---
+
 def test_replaying_the_feed_stores_every_company_once(run_in_schema: Run) -> None:
     embedder = CountingEmbedder()
 
@@ -51,7 +49,6 @@ def test_replaying_the_feed_stores_every_company_once(run_in_schema: Run) -> Non
         assert await scalar(conn, "SELECT count(*) FROM companies") == 2000
         assert await scalar(conn, "SELECT count(*) FROM companies WHERE struck_off_at IS NOT NULL") == 8
         assert await scalar(conn, "SELECT sum(times_seen) FROM rejected_events") == 37
-        # Every company we can recommend has a vector, and only companies with no description or industry lack one.
         assert await scalar(
             conn,
             "SELECT count(*) FROM companies WHERE embedding IS NULL"
@@ -59,7 +56,6 @@ def test_replaying_the_feed_stores_every_company_once(run_in_schema: Run) -> Non
         ) == 0
 
     run_in_schema(scenario)
-    # Embeddings only when needed: once per distinct text, not once per message.
     assert len(embedder.texts) == len(set(embedder.texts))
     assert len(embedder.texts) < 250
 
@@ -93,6 +89,8 @@ def test_message_order_does_not_change_the_result(run_in_schema: Run) -> None:
     run_in_schema(scenario)
 
 
+# --- Ordering edge cases ---
+
 def test_latest_update_wins_even_when_it_arrives_first(run_in_schema: Run) -> None:
     older = (
         '{"type": "company-upserted", "registrationNumber": "SYN-009999", "updatedAt": "2026-08-14T09:00:00+08:00",'
@@ -110,7 +108,7 @@ def test_latest_update_wins_even_when_it_arrives_first(run_in_schema: Run) -> No
         assert await scalar(conn, "SELECT company_name FROM companies") == "New Name"
 
     run_in_schema(scenario)
-    assert embedder.texts == ["Cafe"]  # the stale message was skipped before embedding
+    assert embedder.texts == ["Cafe"]
 
 
 def test_late_upsert_does_not_revive_a_struck_off_company(run_in_schema: Run) -> None:
@@ -124,6 +122,6 @@ def test_late_upsert_does_not_revive_a_struck_off_company(run_in_schema: Run) ->
         await create_tables(conn)
         await replay(conn, [strike, upsert], CountingEmbedder())
         row = await (await conn.execute("SELECT company_name, struck_off_at IS NOT NULL FROM companies")).fetchone()
-        assert row == ("Gone Sdn. Bhd.", True)  # details filled in, still hidden
+        assert row == ("Gone Sdn. Bhd.", True)
 
     run_in_schema(scenario)

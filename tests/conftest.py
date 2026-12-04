@@ -1,11 +1,3 @@
-"""Helpers shared by the database tests. (pytest loads conftest.py automatically.)
-
-NOTE TO SELF:
-- `run_in_schema` gives a test its own empty, throwaway set of tables (a Postgres "schema"), deleted afterwards, so
-  tests never touch real data. If Postgres isn't running, the test is skipped instead of failing.
-- `CountingEmbedder` is a fake model: fast, same text -> same vector, and it records every text it embeds.
-"""
-
 import asyncio
 import hashlib
 import uuid
@@ -19,12 +11,9 @@ from psycopg import AsyncConnection
 from recommender.config import Settings, loop_factory
 
 
+# --- Fake model: fast, repeatable vectors, and it counts model calls ---
+
 class CountingEmbedder:
-    """Fake model: turns each text into a random vector, using the text as the random seed (same text, same vector).
-
-    `self.texts` lists every text it was asked to embed, so tests can count the model calls.
-    """
-
     model_name = "test-model"
     dimensions = 384
 
@@ -41,13 +30,13 @@ class CountingEmbedder:
         return vectors
 
 
-# The type of the run_in_schema fixture: give it an async function, it runs it with a database connection.
+# --- Database fixture: a throwaway schema per test, skipped if Postgres is down ---
+
 type Run = Callable[[Callable[[AsyncConnection], Awaitable[object]]], object]
 
 
 @pytest.fixture
 def run_in_schema() -> Iterator[Run]:
-    """Gives a test a way to run async code against a fresh, empty set of tables. Cleans up afterwards."""
     url = Settings.from_env().database_url
     try:
         psycopg.connect(url, connect_timeout=2).close()

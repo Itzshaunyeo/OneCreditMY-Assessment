@@ -1,13 +1,9 @@
-"""Tests for the "latest wins" and "struck-off stays hidden" rules in store.py.
-
-NOTE TO SELF: these rules are plain functions, so they can be tested here without a database.
-T9, T10 and T11 are 9am, 10am and 11am on the same day.
-"""
-
 from datetime import UTC, datetime
 
 from recommender.events import CompanyStruckOff, CompanyUpserted
 from recommender.store import StoredCompany, is_newer, should_strike_off, struck_off_after_update
+
+# --- Test data ---
 
 T9 = datetime(2026, 8, 14, 9, tzinfo=UTC)
 T10 = datetime(2026, 8, 14, 10, tzinfo=UTC)
@@ -15,7 +11,6 @@ T11 = datetime(2026, 8, 14, 11, tzinfo=UTC)
 
 
 def update_at(time: datetime) -> CompanyUpserted:
-    """An upsert message for the same test company, sent at `time`."""
     return CompanyUpserted("SYN-000001", time, "A Sdn. Bhd.", "Trading", "Perak", "Retail")
 
 
@@ -24,12 +19,10 @@ def strike_off_at(time: datetime) -> CompanyStruckOff:
 
 
 def stored(details_from: datetime | None, message_id: str = "m", struck_off: datetime | None = None) -> StoredCompany:
-    """What's already in the database for the test company."""
     return StoredCompany(details_from, message_id, struck_off, embedding_key=None)
 
 
-# --- Rule 1: latest wins ---
-
+# --- Latest update wins ---
 
 def test_first_update_is_always_saved() -> None:
     assert is_newer(None, update_at(T9), "m")
@@ -52,8 +45,7 @@ def test_same_time_tie_is_decided_by_message_id_in_either_order() -> None:
     assert not is_newer(stored(T10, "bbb"), update_at(T10), "aaa")
 
 
-# --- Rule 2: struck-off stays hidden ---
-
+# --- Strike-offs ---
 
 def test_older_update_keeps_a_struck_off_company_hidden() -> None:
     assert struck_off_after_update(stored(T9, struck_off=T10), update_at(T9)) == T10

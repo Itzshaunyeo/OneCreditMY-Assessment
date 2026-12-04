@@ -1,61 +1,53 @@
--- The database tables. The consumer runs this file every time it starts.
--- NOTE TO SELF: "IF NOT EXISTS" everywhere means running it again does nothing, so it's always safe.
+-- --- Extension: pgvector ---
 
--- Turn on pgvector, which adds the `vector` column type and similarity search.
 CREATE EXTENSION IF NOT EXISTS vector;
 
 
--- Cache of embeddings: one row per distinct text.
--- Many companies share the same description, so we embed each text once and reuse it.
+-- --- Embedding cache: one vector per distinct text ---
+
 CREATE TABLE IF NOT EXISTS embeddings (
-    cache_key  text PRIMARY KEY,      -- fingerprint of (model name + text), see embedding.cache_key()
-    model      text NOT NULL,         -- which model made this vector
-    input_text text NOT NULL,         -- the text that was embedded
-    embedding  vector(384) NOT NULL,  -- 384 numbers, scaled to length 1
+    cache_key  text PRIMARY KEY,
+    model      text NOT NULL,
+    input_text text NOT NULL,
+    embedding  vector(384) NOT NULL,
     created_at timestamptz NOT NULL DEFAULT now()
 );
 
 
--- One row per company: its latest known details.
-CREATE TABLE IF NOT EXISTS companies (
-    registration_number text PRIMARY KEY,  -- cleaned up, e.g. "SYN-001550"
+-- --- Companies: latest details, strike-off and vector per company ---
 
-    -- What the portal shows on a card. company_name is only empty for a struck-off company we never got details for.
+CREATE TABLE IF NOT EXISTS companies (
+    registration_number text PRIMARY KEY,
     company_name        text,
     nature_of_business  text,
     state               text,
     industry            text,
-
-    -- Which message the details above came from. A new message only replaces them if it's newer (see store.py).
     data_updated_at     timestamptz,
     data_message_id     text,
-
-    -- Set when the company is struck off. Struck-off companies are never recommended.
     struck_off_at       timestamptz,
-
-    -- The company's vector, copied from `embeddings`, so a similarity search only needs this one table.
     embedding           vector(384),
     embedding_key       text REFERENCES embeddings (cache_key),
-    embedding_source    text CHECK (embedding_source IN ('description', 'industry')),  -- which field was embedded
-
+    embedding_source    text CHECK (embedding_source IN ('description', 'industry')),
     first_seen_at       timestamptz NOT NULL DEFAULT now(),
     last_changed_at     timestamptz NOT NULL DEFAULT now()
 );
 
--- Index for fast "find the most similar vectors" searches (HNSW, using cosine distance).
--- It only covers companies that can be recommended. A query must use the same WHERE condition to use the index.
+
+-- --- Similarity index: HNSW, cosine distance, recommendable companies only ---
+
 CREATE INDEX IF NOT EXISTS companies_embedding_hnsw
     ON companies USING hnsw (embedding vector_cosine_ops)
     WHERE struck_off_at IS NULL AND company_name IS NOT NULL;
 
 
--- Messages we couldn't use. We keep the raw message and the reason, so nothing is lost and it can be fixed later.
+-- --- Rejected messages: raw body and reason, so nothing is lost ---
+
 CREATE TABLE IF NOT EXISTS rejected_events (
     id            bigserial PRIMARY KEY,
-    message_id    text UNIQUE,         -- if the same message arrives again, we bump times_seen instead of a new row
-    reason        text NOT NULL,       -- short code, e.g. 'invalid_json', 'missing_updated_at'
+    message_id    text UNIQUE,
+    reason        text NOT NULL,
     detail        text,
-    body          text NOT NULL,       -- the message exactly as received
+    body          text NOT NULL,
     first_seen_at timestamptz NOT NULL DEFAULT now(),
     last_seen_at  timestamptz NOT NULL DEFAULT now(),
     times_seen    integer NOT NULL DEFAULT 1

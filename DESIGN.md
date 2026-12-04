@@ -27,7 +27,12 @@ uv run pytest
 ```
 
 The consumer uses the same ports as the README (`POSTGRES_PORT`, `RABBITMQ_PORT`). You can also set `DATABASE_URL` or
-`RABBITMQ_URL` directly.
+`RABBITMQ_URL` directly. The defaults use `127.0.0.1` rather than `localhost`: on Windows, connecting to Postgres via
+`localhost` tries IPv6 first and hangs, because Docker only listens on IPv4.
+
+On Windows, run `just` from Git Bash. The Justfile runs its commands with `bash`, and in PowerShell `bash` is usually
+WSL's, which fails with `execvpe(/bin/bash) failed`. Putting Git's bash first fixes that in PowerShell too:
+`$env:Path = "C:\Program Files\Git\bin;" + $env:Path`.
 
 Start the service in a third terminal:
 
@@ -46,9 +51,20 @@ Or open http://localhost:8000/docs to click through the API in the browser. Set 
 
 ## Where things stand
 
-The consumer and the service are done. The tests that don't need a database pass, including the service's HTTP
-behaviour. The database tests (the feed replay and the similarity query) haven't run yet, because I couldn't get
-Docker working on my machine: Windows wouldn't enable the feature Docker needs.
+The consumer and the service are done, and all 62 tests pass, including the database ones.
+
+I also ran the whole thing end to end (`just up`, the consumer, `just publish`, the service):
+
+- All 2,518 messages were processed in about 25 seconds: 2,000 companies created, 344 updates, 129 stale or
+  duplicate messages skipped, 8 strike-offs and 37 rejections. The model ran 187 times, once per distinct text.
+- 1,996 companies have a vector (the other 4 have no description or industry).
+- The service answers in about 16 ms (median) and 22 ms (p95) over 200 random companies, measured on my laptop.
+- On average, 92% of a company's top 4 results are in the same industry, even though only the description is
+  embedded.
+- Publishing the feed a second time changed nothing: no new companies and no model calls.
+- I stopped Postgres while both were running. The service answered 503 straight away and went back to 200 about 40
+  seconds after Postgres came back. The consumer put the message it was working on back on the queue, reconnected,
+  and carried on.
 
 ## How it works
 
@@ -138,12 +154,12 @@ coffee shop in Selangor sees other Selangor coffee shops before ones in Johor.
 - `test_ordering_rules.py`: the "latest wins" and strike-off rules, without a database.
 - `test_store_db.py`: replays the real feed into Postgres. It checks that every company is stored once, that
   replaying again changes nothing, that a shuffled replay ends up with the same data, and that a late update can't
-  bring back a struck-off company. (Not run yet, needs Docker.)
+  bring back a struck-off company.
 - `test_service.py`: the API without a database (a fake stands in for it). It checks the JSON shape, the default of 4
   cards, the 404/410/422/503 cases, and the empty panel.
 - `test_similarity_db.py`: the similarity query on hand-made vectors, so the expected order is known exactly. It checks
   most similar first, the state/industry tie-breaks, and that struck-off companies and the company itself are left
-  out. (Not run yet, needs Docker.)
+  out.
 
 ## Assumptions
 
@@ -170,15 +186,16 @@ coffee shop in Selangor sees other Selangor coffee shops before ones in Johor.
 
 ## What's left
 
-- Run the full flow (`just up`, `just publish`, the consumer and the service) and the database tests on a machine
-  with Docker.
-- Check the latency of the service on real data. It should be a few milliseconds per request at this size, but I
-  haven't measured it.
 - A small script to replay messages from `rejected_events` once they're fixed.
 - Clean up cached embeddings that no company uses any more.
-- Check the quality of the recommendations, e.g. how often the top results share the same industry.
+- A proper look at recommendation quality beyond the industry check, e.g. asking a few people whether the
+  results make sense, especially for the companies that only have an industry to go on.
 
 ## Tools
 
-I used an AI coding assistant to help profile the feed and documentation, and set up my
-environment. I made the design decisions described here, and I reviewed all of the code.
+I used Claude Code (an AI coding assistant) to write much of the code, tests and documentation, to profile the feed,
+and to set up my environment and run the tests. I worked with it step by step, giving it one task at a time, and had it
+ask me before each main decision, such as which embedding model to use, what to do with bad messages and struck-off
+companies, and what the API should return. I made the design decisions described here: the multilingual model,
+"latest wins", hiding struck-off companies instead of deleting them, keeping rejected messages, embedding only when
+needed, and the tie-breaking order. I then ran and tested everything myself, and I can explain every part of it.

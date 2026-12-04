@@ -1,15 +1,11 @@
-"""Tests for the HTTP service (service.py), without a database.
-
-NOTE TO SELF: FakeFinder stands in for Postgres. It holds a few companies in a dict, and the tests check what the
-service answers: the right JSON, the right status codes, and that it asks the database for the right things.
-"""
-
 import pytest
 from fastapi.testclient import TestClient
 from psycopg import OperationalError
 
 from recommender.service import app, get_finder
 from recommender.similarity import Company, SimilarCompany
+
+# --- Test data ---
 
 BAKERY = Company(
     registration_number="SYN-001550",
@@ -29,9 +25,9 @@ CARDS = [
 ]
 
 
-class FakeFinder:
-    """Pretends to be the database. Records each find_similar call so tests can check the arguments."""
+# --- Fake database and test client ---
 
+class FakeFinder:
     def __init__(self, database_up: bool = True) -> None:
         self.companies = {c.registration_number: c for c in (BAKERY, STRUCK_OFF, NO_VECTOR)}
         self.similar_calls: list[tuple[str, int]] = []
@@ -57,11 +53,12 @@ def finder() -> FakeFinder:
 
 @pytest.fixture
 def client(finder: FakeFinder):
-    """A test client that talks to the app with FakeFinder plugged in instead of Postgres."""
     app.dependency_overrides[get_finder] = lambda: finder
-    yield TestClient(app)  # not used as `with TestClient(...)`, so the real database pool never starts
+    yield TestClient(app)
     app.dependency_overrides.clear()
 
+
+# --- Successful requests ---
 
 def test_returns_the_company_and_its_similar_companies(client: TestClient) -> None:
     response = client.get("/companies/SYN-001550/similar")
@@ -103,6 +100,8 @@ def test_passes_a_custom_limit(client: TestClient, finder: FakeFinder) -> None:
     assert finder.similar_calls == [("SYN-001550", 1)]
 
 
+# --- Error responses ---
+
 @pytest.mark.parametrize("limit", [0, 21, "abc"])
 def test_rejects_a_bad_limit(client: TestClient, limit: object) -> None:
     assert client.get(f"/companies/SYN-001550/similar?limit={limit}").status_code == 422
@@ -124,7 +123,7 @@ def test_invalid_registration_number_is_404(client: TestClient) -> None:
 
 def test_struck_off_company_is_410(client: TestClient, finder: FakeFinder) -> None:
     assert client.get("/companies/SYN-000561/similar").status_code == 410
-    assert finder.similar_calls == []  # no point searching
+    assert finder.similar_calls == []
 
 
 def test_company_with_nothing_to_compare_gets_an_empty_panel(client: TestClient) -> None:
@@ -142,6 +141,8 @@ def test_database_down_is_503_not_a_crash() -> None:
     finally:
         app.dependency_overrides.clear()
 
+
+# --- Health check ---
 
 def test_health_is_ok_when_the_database_is_up(client: TestClient) -> None:
     assert client.get("/health").json() == {"status": "ok"}

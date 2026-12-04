@@ -1,9 +1,3 @@
-"""Tests for the similarity query (similarity.py) against a real Postgres with pgvector.
-
-NOTE TO SELF: needs `just up`; skipped otherwise. Instead of real embeddings, each company gets a hand-made vector, so
-we know exactly which companies are "closer" and can check the order, the tie-breaking and the exclusions.
-"""
-
 import math
 
 from psycopg import AsyncConnection
@@ -13,18 +7,18 @@ from recommender.store import create_tables, to_pgvector_text
 from tests.conftest import Run
 
 
+# --- Test data: hand-made vectors so the expected order is known ---
+
 def vector(x: float, y: float) -> str:
-    """A 384-number unit vector pointing in direction (x, y). Same direction = same meaning."""
     length = math.hypot(x, y)
     return to_pgvector_text([x / length, y / length] + [0.0] * 382)
 
 
-SAME = vector(1, 0)  # exactly the target's meaning
-CLOSE = vector(0.9, 0.1)  # nearly the same
-FAR = vector(0, 1)  # unrelated
+SAME = vector(1, 0)
+CLOSE = vector(0.9, 0.1)
+FAR = vector(0, 1)
 
 COMPANIES = [
-    # registration, name, industry, state, struck off?, vector
     ("SYN-000001", "Target Cafe", "Food & Beverage", "Selangor", False, SAME),
     ("SYN-000002", "Johor Retail Twin", "Retail", "Johor", False, SAME),
     ("SYN-000003", "Selangor Twin", "Retail", "Selangor", False, SAME),
@@ -35,6 +29,8 @@ COMPANIES = [
     ("SYN-000008", "No Vector", None, "Selangor", False, None),
 ]
 
+
+# --- Helpers ---
 
 async def load(conn: AsyncConnection) -> None:
     await create_tables(conn)
@@ -52,17 +48,18 @@ async def similar_numbers(conn: AsyncConnection, registration_number: str, limit
     return [s.registration_number for s in await find_similar(conn, company, limit)]
 
 
+# --- Similarity query ---
+
 def test_orders_by_meaning_then_state_then_industry(run_in_schema: Run) -> None:
     async def scenario(conn: AsyncConnection) -> None:
         await load(conn)
         assert await similar_numbers(conn, "SYN-000001") == [
-            "SYN-000003",  # same meaning, same state (Selangor)
-            "SYN-000004",  # same meaning, other state, same industry
-            "SYN-000002",  # same meaning, other state, other industry
-            "SYN-000005",  # close meaning
-            "SYN-000006",  # unrelated: last
+            "SYN-000003",
+            "SYN-000004",
+            "SYN-000002",
+            "SYN-000005",
+            "SYN-000006",
         ]
-        # Never included: the company itself, the struck-off twin, and the company with no vector.
 
     run_in_schema(scenario)
 

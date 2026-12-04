@@ -1,8 +1,3 @@
-"""Tests for events.py: every kind of messy input we found in the feed, and what we turn it into.
-
-NOTE TO SELF: `upsert()` builds a clean, valid message. Each test changes one thing about it to check one quirk.
-"""
-
 import json
 from collections import Counter
 from datetime import UTC, datetime
@@ -18,6 +13,8 @@ from recommender.events import (
     parse_event,
     parse_timestamp,
 )
+
+# --- Test data ---
 
 FEED = PROJECT_ROOT / "data" / "feed.jsonl"
 
@@ -38,6 +35,8 @@ def upsert(**overrides: object) -> str:
     return json.dumps(message)
 
 
+# --- Valid messages ---
+
 def test_parses_a_clean_upsert() -> None:
     assert parse_event(upsert()) == CompanyUpserted(
         registration_number="SYN-001550",
@@ -54,6 +53,8 @@ def test_parses_a_strike_off() -> None:
     assert parse_event(body) == CompanyStruckOff("SYN-000561", datetime(2026, 8, 14, 1, 30, 38, tzinfo=UTC))
 
 
+# --- Cleaning: registration numbers, timestamps, states, empty fields ---
+
 @pytest.mark.parametrize("raw", [" SYN-001550 ", "syn-001550", "Syn-001550"])
 def test_normalises_registration_numbers(raw: str) -> None:
     assert parse_event(upsert(registrationNumber=raw)).registration_number == "SYN-001550"
@@ -62,11 +63,11 @@ def test_normalises_registration_numbers(raw: str) -> None:
 @pytest.mark.parametrize(
     "raw",
     [
-        "2026-08-14T09:00:00+08:00",  # with offset
-        "2026-08-14T01:00:00Z",  # UTC
-        "2026-08-14T09:00:00",  # no offset: Malaysia time
-        1786669200000,  # epoch milliseconds
-        1786669200,  # epoch seconds
+        "2026-08-14T09:00:00+08:00",
+        "2026-08-14T01:00:00Z",
+        "2026-08-14T09:00:00",
+        1786669200000,
+        1786669200,
     ],
 )
 def test_every_timestamp_shape_means_the_same_instant(raw: object) -> None:
@@ -91,6 +92,8 @@ def test_missing_optional_fields_become_none() -> None:
     assert (event.nature_of_business, event.state, event.industry) == (None, None, None)
 
 
+# --- Rejected messages ---
+
 @pytest.mark.parametrize(
     ("body", "reason"),
     [
@@ -114,8 +117,9 @@ def test_rejects_unusable_messages_with_a_reason(body: str, reason: str) -> None
     assert error.value.reason == reason
 
 
+# --- The real feed ---
+
 def test_the_real_feed_yields_every_company() -> None:
-    """The README says 2,000 companies. Each one must survive parsing, or it would be missing from the portal."""
     companies: set[str] = set()
     rejected: Counter[str] = Counter()
     for line in FEED.read_text(encoding="utf-8").splitlines():
